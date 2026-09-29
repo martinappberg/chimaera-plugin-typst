@@ -13,11 +13,12 @@ use std::collections::BTreeMap;
 
 use chimaera_plugin_api::serde_json::{json, Map, Value};
 use chimaera_plugin_api::{
-    host, platform, ui, Context, Event, JobEnd, Level, Plugin, ToolDef, ToolResult,
+    host, platform, Context, Event, JobEnd, Level, Plugin, ToolDef, ToolResult,
 };
 
 pub mod diag;
 pub mod doc;
+pub mod view;
 
 struct Typst;
 
@@ -138,7 +139,10 @@ fn build(cx: &Context, main: &str, by: &str) -> Result<String, String> {
             entry["pending"] = json!(false);
             entry["by"] = json!(by);
             entry["started"] = json!(now);
-            entry.as_object_mut().map(|o| o.remove("missing"));
+            if let Some(o) = entry.as_object_mut() {
+                o.remove("missing");
+                o.remove("notice");
+            }
             let mut jobs = get(cx, "jobs").as_object().cloned().unwrap_or_default();
             jobs.insert(job.clone(), json!(main));
             while jobs.len() > 32 {
@@ -193,6 +197,25 @@ fn finish(cx: &Context, end: &JobEnd) {
     let parsed = diag::parse(&stderr_of(cx, &end.id));
     let items: Vec<Value> = parsed.diags.iter().map(diag_json).collect();
     let _ = platform::publish(cx, "diagnostics/1", &key, &json!({"items": items}));
+    let from = platform::job_status(cx, &end.id)["from"]
+        .as_str()
+        .unwrap_or("path")
+        .to_string();
+    // What the user should act on, beside the problems list.
+    let notice: Option<Value> = if end.timed_out {
+        Some(json!({"tone": "bad", "title": "The build was stopped",
+            "text": "It ran longer than its time limit (a setting): an endless loop, or a very large document.", "log": true}))
+    } else if end.exit != Some(0) && parsed.errors() == 0 && doc::too_old(&parsed.general) {
+        Some(
+            json!({"tone": "warn", "title": "This typst is too old for the plugin",
+            "text": "The plugin needs typst 0.13 or newer. Install the plugin's Typst, then turn on Use the plugin's Typst in its settings.", "install": true}),
+        )
+    } else if end.exit != Some(0) && parsed.errors() == 0 {
+        Some(json!({"tone": "bad", "title": "The build stopped",
+            "text": parsed.general.first().cloned().unwrap_or_else(|| "typst stopped without saying why.".into()), "log": true}))
+    } else {
+        None
+    };
     let (state, label) = if end.timed_out {
         (
             "failed",
@@ -278,8 +301,16 @@ fn finish(cx: &Context, end: &JobEnd) {
         o.insert("pending".into(), json!(false));
         o.insert("state".into(), json!(state));
         o.insert("label".into(), json!(label));
+        o.insert("errors".into(), json!(parsed.errors()));
+        o.insert("warnings".into(), json!(parsed.warnings()));
+        o.insert("ms".into(), json!(end.duration_ms));
+        o.insert("from".into(), json!(from));
         o.insert("pdf".into(), json!(entry_has_pdf(o, state)));
         o.insert("last_job".into(), json!(end.id));
+        match &notice {
+            Some(n) => o.insert("notice".into(), n.clone()),
+            None => o.remove("notice"),
+        };
     }
     let by = entry["by"].as_str().unwrap_or("user").to_string();
     save_builds(cx, all);
@@ -303,15 +334,6 @@ fn open_now(cx: &Context, main: &str) -> bool {
         .is_some_and(|t| host::now_ms().saturating_sub(t) < OPEN_MS)
 }
 
-fn tone(state: &str) -> &'static str {
-    match state {
-        "ok" => "good",
-        "errors" | "failed" => "bad",
-        "building" => "accent",
-        _ => "neutral",
-    }
-}
-
 fn document(cx: &Context, file: &str, narrow: bool) -> Value {
     let main = doc::main_for(file, &inputs(cx));
     let mut all = builds(cx);
@@ -323,71 +345,51 @@ fn document(cx: &Context, file: &str, narrow: bool) -> Value {
         entry["touched"] = json!(now);
     }
     save_builds(cx, all);
+    let tool = platform::tool_state(cx, "typst");
+    let installing = tool["installing"].as_bool() == Some(true);
+    let missing = builds(cx)
+        .get(&main)
+        .is_some_and(|b| b["missing"].is_string());
     if first_time && setting_bool(cx, "build_on_open", true) {
+        let _ = build(cx, &main, "user");
+    } else if missing && !installing && !tool["installed"].is_null() {
+        // Typst arrived (the Install button): build what waited for it.
         let _ = build(cx, &main, "user");
     }
     let b = builds(cx).get(&main).cloned().unwrap_or_else(|| json!({}));
-    let building = b["job"].is_string();
-    let state = if building {
-        "building"
+    let busy = if b["job"].is_string() {
+        Some("Building…".to_string())
+    } else if installing {
+        Some("Installing Typst…".to_string())
     } else {
-        b["state"].as_str().unwrap_or("new")
+        None
     };
-    let label = if building {
-        "building…".to_string()
-    } else {
-        b["label"].as_str().unwrap_or("not built yet").to_string()
+    let layout = get(cx, "layouts")[file]
+        .as_str()
+        .unwrap_or("split")
+        .to_string();
+    let d = view::Doc {
+        file,
+        main: &main,
+        layout: &layout,
+        narrow,
+        busy,
+        state: b["state"].as_str().unwrap_or("new"),
+        errors: b["errors"].as_u64().unwrap_or(0),
+        warnings: b["warnings"].as_u64().unwrap_or(0),
+        ms: b["ms"].as_u64(),
+        from: b["from"].as_str(),
+        has_pdf: b["pdf"].as_bool() == Some(true),
+        log: b["last_job"]
+            .as_str()
+            .map(|j| format!("output:.jobs/{j}/stderr.log")),
+        no_engine: b["missing"].is_string(),
+        notice: b.get("notice").filter(|n| n.is_object()),
+        key: doc::key(&main),
+        pdf: doc::pdf(&main),
+        beside: doc::beside(&main),
     };
-    let has_pdf = b["pdf"].as_bool() == Some(true);
-
-    let mut bar = vec![
-        json!({"type": "badge", "text": match state {
-            "ok" => "built", "errors" => "errors", "failed" => "failed", "building" => "building", _ => "Typst",
-        }, "tone": tone(state)}),
-        json!({"type": "text", "text": if main == file { label.clone() } else { format!("{label} · part of {main}") }, "tone": "neutral", "size": "small"}),
-    ];
-    bar.push(
-        json!({"type": "button", "label": "Build", "action": "build", "payload": {"main": main},
-                    "icon": "play", "disabled": building}),
-    );
-    if has_pdf {
-        bar.push(json!({"type": "button", "label": "Save PDF beside source", "action": "save-to-workspace",
-                        "payload": {"from": doc::pdf(&main), "to": doc::beside(&main)}, "icon": "download"}));
-    }
-    let header = json!({"type": "row", "align": "between", "children": [
-        {"type": "row", "children": bar},
-    ]});
-
-    let result = if b["missing"].is_string() {
-        json!({"type": "empty", "title": "No Typst on this host",
-               "text": "Chimaera looked on the PATH your terminals get, including your environment prelude. Install the official Typst binary into this plugin's own folder (nothing else on the system changes), or load your own in Environment settings and build again.",
-               "action": {"label": "Install Typst (17 MB)", "action": "install-tool", "payload": {"tool": "typst"}}})
-    } else if has_pdf {
-        json!({"type": "stack", "children": [
-            {"type": "pdf", "src": doc::pdf(&main)},
-            {"type": "diagnostics"},
-        ]})
-    } else if building {
-        json!({"type": "stack", "children": [{"type": "progress", "label": "Building the PDF…"}, {"type": "diagnostics"}]})
-    } else {
-        json!({"type": "stack", "children": [
-            {"type": "empty", "title": "No PDF yet", "text": label,
-             "action": {"label": "Build", "action": "build", "payload": {"main": main}}},
-            {"type": "diagnostics"},
-        ]})
-    };
-    let body = if narrow {
-        json!({"type": "tabs", "tabs": [
-            {"title": "PDF", "children": [result]},
-            {"title": "Source", "children": [{"type": "editor", "path": file}]},
-        ]})
-    } else {
-        json!({"type": "split", "ratio": 0.5, "children": [
-            {"type": "editor", "path": file},
-            result,
-        ]})
-    };
-    ui::tree(json!({"type": "stack", "gap": "small", "children": [header, body]}))
+    view::tree(&d)
 }
 
 /// The main file an agent names: a workspace-relative `.typ`.
@@ -543,6 +545,23 @@ impl Plugin for Typst {
         action: &str,
         payload: Value,
     ) -> Result<Option<Value>, String> {
+        if action == "layout" {
+            let file = payload["file"].as_str().ok_or("which file?")?;
+            let mode = match payload["value"].as_str() {
+                Some(m @ ("split" | "source" | "pdf")) => m,
+                _ => return Err("a layout is split, source or pdf".into()),
+            };
+            let mut layouts = get(&cx, "layouts").as_object().cloned().unwrap_or_default();
+            layouts.insert(file.to_string(), json!(mode));
+            while layouts.len() > 64 {
+                let first = layouts.keys().next().cloned();
+                if let Some(k) = first {
+                    layouts.remove(&k);
+                }
+            }
+            put(&cx, "layouts", &Value::Object(layouts));
+            return Ok(Some(document(&cx, file, false)));
+        }
         match action {
             "build" => {
                 let main = payload["main"].as_str().ok_or("which document?")?;
