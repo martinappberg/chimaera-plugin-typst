@@ -1,0 +1,114 @@
+id = "typst"
+name = "Typst"
+version = "0.1.0"
+summary = "Build .typ to PDF beside the source, with errors as editor marks, compile_typst for agents, and Typst on one click."
+description = "Opens .typ files as source beside their PDF. Saving builds (and so does an agent's edit while the document is open), errors and warnings become marks in the editor and a problems list with Ask agent, and agents check their own work with compile_typst. Uses the typst your terminals have; where there is none, installs the official Typst binary into its own folder on one click. Builds run as jobs under Chimaera's limits and write only to the plugin's output folder, never into your project; Save PDF beside source copies one on your click."
+homepage = "https://github.com/martinappberg/chimaera-plugin-typst"
+api = "0.2"
+
+[access]
+files = "read"
+
+[provides]
+mcp_tools = ["compile_typst", "typst_guide"]
+events = ["file-saved", "file-changed", "job-finished", "settings-changed"]
+
+[adds]
+ui = [".typ opens as source beside its PDF · builds on save · errors as editor marks · Typst on one click"]
+agents = ["compile_typst builds a document and returns its errors · typst_guide: how to write reports in Typst here"]
+
+[[views]]
+id = "document"
+title = "Typst"
+slot = "file"
+
+[[files]]
+match = ["*.typ"]
+view = "document"
+label = "Typst"
+debounce_ms = 300
+
+[[programs]]
+name = "typst"
+version = ["--version"]
+network = "Typst Universe (downloads a @preview package on its first import)"
+
+[[tools]]
+id = "typst"
+name = "Typst"
+version = "0.15.1"
+programs = ["typst"]
+home = "https://github.com/typst/typst"
+
+[[tools.artifacts]]
+platform = "linux-x86_64"
+url = "https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz"
+sha256 = "a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c"
+size = 17462992
+unpack = "tar.xz"
+bin = "typst-x86_64-unknown-linux-musl"
+
+[[tools.artifacts]]
+platform = "linux-aarch64"
+url = "https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-unknown-linux-musl.tar.xz"
+sha256 = "5aa8d74a3d906e60ea12a66ac2f37f8eef1b14cbad7182a745e393a10c23dcee"
+size = 16216812
+unpack = "tar.xz"
+bin = "typst-aarch64-unknown-linux-musl"
+
+[[tools.artifacts]]
+platform = "macos-x86_64"
+url = "https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-apple-darwin.tar.xz"
+sha256 = "7f9fdd9584866245de9a79e0add8f9236fae6f40a8a45e2c4771ccc14db4e0fa"
+size = 15635600
+unpack = "tar.xz"
+bin = "typst-x86_64-apple-darwin"
+
+[[tools.artifacts]]
+platform = "macos-aarch64"
+url = "https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-apple-darwin.tar.xz"
+sha256 = "48f62ed034aa3a7978309579ac6ca00045e2ef0da73114e8af27cfd8e74dc05a"
+size = 14438168
+unpack = "tar.xz"
+bin = "typst-aarch64-apple-darwin"
+
+[[settings]]
+key = "build_on_save"
+type = "bool"
+default = true
+label = "Build on save"
+description = "Build the document each time you save one of its files."
+
+[[settings]]
+key = "build_on_open"
+type = "bool"
+default = true
+label = "Build on open"
+description = "Build a document that has no build yet when you open it."
+
+[[settings]]
+key = "build_on_agent_edit"
+type = "bool"
+default = true
+label = "Build when an agent edits"
+description = "Build an open document when an agent (or anything else) changes one of its files."
+
+[[settings]]
+key = "use_plugin_typst"
+type = "bool"
+default = false
+label = "Use the plugin's Typst"
+description = "Build with the Typst this plugin installed even when this host has its own."
+
+[[settings]]
+key = "timeout_s"
+type = "number"
+default = 60
+min = 10
+max = 600
+label = "Time limit (seconds)"
+description = "A build that runs longer is stopped."
+scope = "host"
+
+[release]
+github = "martinappberg/chimaera-plugin-typst"
